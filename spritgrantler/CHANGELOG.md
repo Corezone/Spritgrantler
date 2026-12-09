@@ -1,5 +1,15 @@
 # Changelog
 
+## v1.17.0 – Strecke A → B, Heimweg & Firma
+- **Neuer Modus „Strecke“ auf der Karte:** Start und Ziel wählen (Adresse, Mein Standort, Zuhause, Firma) – die App berechnet die Route und zeigt die günstigsten Tankstellen entlang der Strecke
+- Pro Tankstelle: wo auf der Strecke („bei km 12“) und wie weit der Umweg ist; maximaler Umweg einstellbar (0,5–5 km)
+- **Navigieren mit Tankstopp:** Google Maps öffnet die ganze Route mit der Tankstelle als Zwischenstopp
+- **Heimweg** und **Zur Firma** mit einem Tipp – Start ist immer der aktuelle Standort deines Handys
+- **Firma in den Einstellungen** hinterlegen, gilt nur für den eigenen Benutzer
+- **Tankalarm „Arbeitsweg“:** meldet, wenn es auf der Strecke Zuhause – Firma gerade günstig ist
+- Entlang der Strecke holt die App aktuelle Preise direkt bei der E-Control
+- Routen über OSRM (OpenStreetMap); ist der Dienst nicht erreichbar, gilt die Luftlinie
+
 ## v1.16.0 – Bestpreis-Karte
 - **Bestpreis-Karte** oben in der Liste: großer Preis, Tankstelle, Ersparnis gegenüber dem Schnitt im Umkreis und Navigieren mit einem Tipp
 - Plätze 2 und 3 dezent hervorgehoben

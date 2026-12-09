@@ -20,6 +20,7 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from app.nodered import tankalarm_flow
+from app.route import Corridor, fetch_route, thin
 
 log = logging.getLogger("spritgrantler")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -99,6 +100,10 @@ def init_db():
             place TEXT DEFAULT 'here', sent TEXT DEFAULT '{}', updated INTEGER);
         """
     )
+    try:
+        con.execute("ALTER TABLE prefs ADD COLUMN places TEXT")  # Firma usw. je Benutzer
+    except sqlite3.OperationalError:
+        pass
     con.commit()
     con.close()
 
@@ -722,6 +727,111 @@ async def api_geocode(q: str = Query(..., min_length=3, max_length=200)):
     return res
 
 
+# ---------------------------------------------------------------- Orte je Benutzer (Firma) und Strecke A → B
+class PlaceIn(BaseModel):
+    name: str = Field(..., min_length=1, max_length=200)
+    lat: float = Field(..., ge=-90, le=90)
+    lon: float = Field(..., ge=-180, le=180)
+
+
+class PlacesIn(BaseModel):
+    work: PlaceIn | None = None
+
+
+def user_places(con, uid: str) -> dict:
+    r = con.execute("SELECT places FROM prefs WHERE user_id=?", (uid,)).fetchone()
+    try:
+        return json.loads(r["places"]) if r and r["places"] else {}
+    except ValueError:
+        return {}
+
+
+@app.get("/api/places")
+async def api_places_get(request: Request):
+    uid, _ = who(request)
+    home = await ha_home() if SUP_TOKEN else None
+    con = db()
+    try:
+        pl = user_places(con, uid)
+    finally:
+        con.close()
+    return {"home": {"name": "Zuhause", "lat": home[0], "lon": home[1]} if home and home[0] is not None else None,
+            "work": pl.get("work")}
+
+
+@app.put("/api/places")
+async def api_places_put(body: PlacesIn, request: Request):
+    uid, _ = who(request)
+    con = db()
+    try:
+        pl = user_places(con, uid)
+        if body.work is None:
+            pl.pop("work", None)
+        else:
+            pl["work"] = body.work.model_dump()
+        con.execute("INSERT INTO prefs(user_id, places, updated) VALUES(?,?,?) "
+                    "ON CONFLICT(user_id) DO UPDATE SET places=excluded.places, updated=excluded.updated",
+                    (uid, json.dumps(pl, ensure_ascii=False), int(time.time())))
+        con.commit()
+    finally:
+        con.close()
+    return await api_places_get(request)
+
+
+async def commute_corridor(uid: str, home):
+    """Route Zuhause → Firma des Benutzers, oder None ohne hinterlegte Firma."""
+    con = db()
+    try:
+        work = user_places(con, uid).get("work")
+    finally:
+        con.close()
+    if not work or not home or home[0] is None:
+        return None
+    rt = await fetch_route(client(), home, (work["lat"], work["lon"]))
+    return Corridor(rt["coords"])
+
+
+@app.get("/api/route")
+async def api_route(from_lat: float, from_lon: float, to_lat: float, to_lon: float, fuel: str = "DIE",
+                    corridor_km: float = Query(1.5, ge=0.2, le=5)):
+    """Tankstellen entlang der Strecke A → B, sortiert nach Preis."""
+    fuel = check_fuel(fuel)
+    a, b = (from_lat, from_lon), (to_lat, to_lon)
+    if haversine(*a, *b) < 0.2:
+        raise HTTPException(400, "Start und Ziel liegen zu nah beieinander")
+    rt = await fetch_route(client(), a, b)
+    cor = Corridor(rt["coords"])
+    # aktuelle Preise entlang der Strecke direkt bei der E-Control holen
+    for la, lo in cor.samples():
+        await live_refresh(la, lo, fuel)
+    now = int(time.time())
+    fresh = CFG["interval_min"] * 60 * 4
+    con = db()
+    try:
+        rows = con.execute(
+            """SELECT s.*, p.price, p.first_seen, p.last_seen FROM stations s
+               JOIN prices p ON p.id = (SELECT id FROM prices WHERE station_id=s.id AND fuel=? ORDER BY last_seen DESC LIMIT 1)""",
+            (fuel,)).fetchall()
+    finally:
+        con.close()
+    out = []
+    for r in rows:
+        if not cor.in_bbox(r["lat"], r["lon"], corridor_km):
+            continue
+        dist, at = cor.locate(r["lat"], r["lon"])
+        if dist > corridor_km:
+            continue
+        out.append({"id": r["id"], "name": r["name"], "address": r["address"], "postal": r["postal"], "city": r["city"],
+                    "lat": r["lat"], "lon": r["lon"], "dist_km": round(dist, 2), "at_km": round(at, 1),
+                    "detour_min": round(dist * 2 / 35 * 60), "price": r["price"], "since": r["first_seen"],
+                    "seen": r["last_seen"], "fresh": now - r["last_seen"] <= fresh,
+                    "opening": json.loads(r["opening"] or "[]")})
+    out.sort(key=lambda x: (not x["fresh"], x["price"], x["dist_km"]))
+    return {"fuel": fuel, "now": now, "distance_km": round(rt["distance_km"], 1), "duration_min": round(rt["duration_min"]),
+            "exact": rt["exact"], "corridor_km": corridor_km, "route": [[round(la, 5), round(lo, 5)] for la, lo in thin(rt["coords"])],
+            "stations": out}
+
+
 # ---------------------------------------------------------------- Tankbuch
 class FillupIn(BaseModel):
     station_id: int | None = None
@@ -1151,17 +1261,29 @@ CHEAP_OFF = 0.30         # ausschalten erst über 30 % (verhindert Flattern)
 _cheap_state: dict = {}
 
 
-def cheap_now(con, fuel: str, home, radius_km: float = 5, days: int = CHEAP_DAYS, key=None) -> dict:
-    """Ist die günstigste Tankstelle um Zuhause gerade so billig wie selten in den letzten Tagen?"""
+def cheap_now(con, fuel: str, home, radius_km: float = 5, days: int = CHEAP_DAYS, key=None, corridor=None,
+              corridor_km: float = 1.5) -> dict:
+    """Ist die günstigste Tankstelle um Zuhause (oder entlang einer Strecke) gerade so billig wie selten?"""
     label = FUEL_LABEL[fuel]
     out = {"on": False, "learning": True}
-    if not home or home[0] is None:
+    if corridor is None and (not home or home[0] is None):
         return {**out, "text": "Keine Zone Zuhause bekannt."}
-    lat, lon = home
-    dlat, dlon = radius_km / 111.0, radius_km / (111.0 * max(0.2, math.cos(math.radians(lat))))
-    near = {r["id"]: r for r in con.execute(
-        "SELECT id, name, address, city, lat, lon FROM stations WHERE lat BETWEEN ? AND ? AND lon BETWEEN ? AND ?",
-        (lat - dlat, lat + dlat, lon - dlon, lon + dlon)) if haversine(lat, lon, r["lat"], r["lon"]) <= radius_km}
+    if corridor is not None:
+        a, b, c_, d_ = corridor.bbox
+        pad = corridor_km / 111.0 * 2
+        near = {}
+        for r in con.execute("SELECT id, name, address, city, lat, lon FROM stations WHERE lat BETWEEN ? AND ? AND lon BETWEEN ? AND ?",
+                             (a - pad, b + pad, c_ - pad * 1.6, d_ + pad * 1.6)):
+            dist, _ = corridor.locate(r["lat"], r["lon"])
+            if dist <= corridor_km:
+                near[r["id"]] = r
+        lat, lon = home if home and home[0] is not None else (a, c_)
+    else:
+        lat, lon = home
+        dlat, dlon = radius_km / 111.0, radius_km / (111.0 * max(0.2, math.cos(math.radians(lat))))
+        near = {r["id"]: r for r in con.execute(
+            "SELECT id, name, address, city, lat, lon FROM stations WHERE lat BETWEEN ? AND ? AND lon BETWEEN ? AND ?",
+            (lat - dlat, lat + dlat, lon - dlon, lon + dlon)) if haversine(lat, lon, r["lat"], r["lon"]) <= radius_km}
     last = con.execute("SELECT ts FROM rounds WHERE fuel=? ORDER BY ts DESC LIMIT 1", (fuel,)).fetchone()
     if not near or not last:
         return {**out, "text": "Noch keine Preise in der Nähe von Zuhause."}
@@ -1187,7 +1309,7 @@ def cheap_now(con, fuel: str, home, radius_km: float = 5, days: int = CHEAP_DAYS
     c = min(cur, key=lambda r: r["price"])
     st = near[c["station_id"]]
     p = c["price"]
-    d = haversine(lat, lon, st["lat"], st["lon"])
+    d = corridor.locate(st["lat"], st["lon"])[0] if corridor is not None else haversine(lat, lon, st["lat"], st["lon"])
     out.update(price=p, station=st["name"], station_address=f"{st['address']}, {st['city']}", distance_km=round(d, 1),
                navigation=f"https://www.google.com/maps/dir/?api=1&destination={st['lat']},{st['lon']}")
     if not mins or mins[0][0] > time.time() - 3 * 86400:
@@ -1202,7 +1324,7 @@ def cheap_now(con, fuel: str, home, radius_km: float = 5, days: int = CHEAP_DAYS
     _cheap_state[key] = on
     below = (med - p) * 100
     ptxt = f"{p:.3f}".replace(".", ",")
-    text = f"{ptxt} € bei {st['name']} ({de1(d)} km)"
+    text = f"{ptxt} € bei {st['name']} ({de1(d)} km {'Umweg' if corridor is not None else 'entfernt'})"
     if below > 0.05:
         text += f", {de1(below)} ct unter dem {days}-Tage-Schnitt"
     text += "."
@@ -1279,12 +1401,19 @@ def alarm_row(con, uid: str):
     return dict(r) if r else None
 
 
-def alarm_place(person, home, place: str):
-    """Ort für den Vergleich: aktueller Standort der Person oder Zuhause."""
+async def alarm_place(person, home, place: str, uid: str | None = None):
+    """Ort für den Vergleich: aktueller Standort der Person, Zuhause oder der Arbeitsweg (Korridor)."""
     a = (person or {}).get("attributes", {})
+    if place == "work" and uid:
+        try:
+            cor = await commute_corridor(uid, home)
+            if cor is not None:
+                return home, "Arbeitsweg", cor
+        except Exception as e:  # noqa: BLE001
+            log.warning("Arbeitsweg nicht berechenbar: %s", e)
     if place == "here" and a.get("latitude") is not None:
-        return (a["latitude"], a["longitude"]), "Standort"
-    return home, "Zuhause"
+        return (a["latitude"], a["longitude"]), "Standort", None
+    return home, "Zuhause", None
 
 
 async def send_push(notify: str, title: str, message: str, actions=None, tag="spritgrantler_tankalarm"):
@@ -1300,7 +1429,7 @@ async def send_push(notify: str, title: str, message: str, actions=None, tag="sp
 
 def push_content(hits: list[tuple[str, dict]], where: str):
     names = [FUEL_LABEL[f].replace(" 95", "") for f, _ in hits]
-    title = (" und ".join(names)) + " gerade günstig" + ("" if where == "Zuhause" else " in deiner Nähe")
+    title = (" und ".join(names)) + " gerade günstig" + {"Zuhause": "", "Arbeitsweg": " am Arbeitsweg"}.get(where, " in deiner Nähe")
     message = "\n\n".join(f"{FUEL_LABEL[f].replace(' 95', '')}: {c['text']}" for f, c in hits)
     navs = [(f, c) for f, c in hits if c.get("navigation")]
     if len(navs) == 2 and navs[0][1].get("station") == navs[1][1].get("station"):
@@ -1327,11 +1456,11 @@ async def run_alarms():
         quiet = not (ALARM_FROM <= now.hour < ALARM_TO)
         for a in rows:
             person = await person_of(a["user_id"], states)
-            loc, where = alarm_place(person, home, a["place"])
+            loc, where, cor = await alarm_place(person, home, a["place"], a["user_id"])
             sent = json.loads(a["sent"] or "{}")
             hits = []
             for fuel in [f for f in (a["fuels"] or "DIE").split(",") if f in FUELS]:
-                ch = cheap_now(con, fuel, loc, key=(a["user_id"], fuel))
+                ch = cheap_now(con, fuel, loc, key=(a["user_id"], fuel, where), corridor=cor)
                 if ch["on"] and sent.get(fuel) != today:
                     hits.append((fuel, ch))
             if not hits or quiet:
@@ -1374,12 +1503,13 @@ async def alarm_view(request: Request) -> dict:
                "fuels": ((row or {}).get("fuels") or "DIE").split(","), "place": (row or {}).get("place") or "here"}
         home = next(((s["attributes"].get("latitude"), s["attributes"].get("longitude"))
                      for s in states if s.get("entity_id") == "zone.home"), (CFG["center_lat"], CFG["center_lon"]))
-        loc, where = alarm_place(person, home, cfg["place"])
+        loc, where, cor = await alarm_place(person, home, cfg["place"], uid)
         status = {}
         for fuel in FUELS:
-            ch = cheap_now(con, fuel, loc, key=("view", uid, fuel))
+            ch = cheap_now(con, fuel, loc, key=("view", uid, fuel, where), corridor=cor)
             status[fuel] = {k: ch.get(k) for k in ("on", "learning", "text", "price", "station", "distance_km")}
-        return {"available": True, "user": uname, "person": person["entity_id"] if person else None,
+        has_work = bool(user_places(con, uid).get("work"))
+        return {"available": True, "user": uname, "person": person["entity_id"] if person else None, "has_work": has_work,
                 "has_location": bool(person and person["attributes"].get("latitude") is not None),
                 "targets": targets, "suggested": suggested, "where": where, "status": status,
                 "quiet": [ALARM_FROM, ALARM_TO], **cfg}
@@ -1399,8 +1529,8 @@ async def api_alarm_put(body: AlarmIn, request: Request):
         raise HTTPException(400, "Nur in Home Assistant verfügbar")
     if body.notify is not None and not (body.notify.startswith("notify.mobile_app_") and slugify(body.notify[7:]) == body.notify[7:]):
         raise HTTPException(400, "Ungültiger Push-Dienst")
-    if body.place is not None and body.place not in ("here", "home"):
-        raise HTTPException(400, "place muss here oder home sein")
+    if body.place is not None and body.place not in ("here", "home", "work"):
+        raise HTTPException(400, "place muss here, home oder work sein")
     fuels = None
     if body.fuels is not None:
         fuels = [f for f in body.fuels if f in FUELS]
@@ -1440,13 +1570,13 @@ async def api_alarm_test(request: Request):
         states = await ha_states()
         home = next(((s["attributes"].get("latitude"), s["attributes"].get("longitude"))
                      for s in states if s.get("entity_id") == "zone.home"), (CFG["center_lat"], CFG["center_lon"]))
-        loc, where = alarm_place(person, home, v["place"])
-        full = [(f, cheap_now(con, f, loc, key=("test", f))) for f, _ in hits]
+        loc, where, cor = await alarm_place(person, home, v["place"], who(request)[0])
+        full = [(f, cheap_now(con, f, loc, key=("test", f), corridor=cor)) for f, _ in hits]
     finally:
         con.close()
     title, message, actions = push_content(full, where)
     try:
-        await send_push(v["notify"], "Tankalarm-Test (" + ("Zuhause" if where == "Zuhause" else "dein Standort") + ")",
+        await send_push(v["notify"], "Tankalarm-Test (" + {"Zuhause": "Zuhause", "Arbeitsweg": "Arbeitsweg"}.get(where, "dein Standort") + ")",
                         message, actions, tag="spritgrantler_tankalarm_test")
     except Exception as e:  # noqa: BLE001
         raise HTTPException(502, f"Push fehlgeschlagen: {e}")
@@ -1461,7 +1591,7 @@ FUEL_LABEL = {"DIE": "Diesel", "SUP": "Super 95"}
 # Sensoren gehen bevorzugt per MQTT-Discovery nach Home Assistant: dann gibt es ein echtes Gerät
 # "Spritgrantler" mit eindeutigen IDs, die Werte bleiben über Neustarts erhalten (retained).
 # Ohne MQTT-Broker wird wie bisher über die REST-API geschrieben.
-APP_VERSION = "1.16.0"
+APP_VERSION = "1.17.0"
 MQTT = {"client": None, "ok": False, "announced": set(), "cleaned": False}
 DISC_PREFIX = "homeassistant"
 BASE_TOPIC = "spritgrantler"

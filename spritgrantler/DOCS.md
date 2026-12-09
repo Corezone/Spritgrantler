@@ -8,6 +8,18 @@ Nichts zu tun. Nach dem Start erscheint Spritgrantler in der Seitenleiste. Für 
 
 Ist der **Mosquitto broker** installiert, meldet sich Spritgrantler automatisch als Gerät **Spritgrantler** an (Einstellungen → Geräte & Dienste → MQTT). Ohne Broker schreibt die App die Sensoren direkt, dann gehen sie nach einem Neustart von Home Assistant bis zur nächsten Sammelrunde verloren.
 
+## Strecke A → B
+
+Auf der Karte oben von **Umkreis** auf **Strecke** umschalten. Bei **A** und **B** eine Adresse suchen oder *Mein Standort*, *Zuhause* oder *Firma* wählen. Die App berechnet die Route und listet die Tankstellen entlang der Strecke nach Preis, mit Position („bei km 12“) und Umweg. **Umweg** legt fest, wie weit eine Tankstelle neben der Route liegen darf.
+
+- **Heimweg:** vom aktuellen Standort deines Handys nach Hause
+- **Zur Firma:** vom aktuellen Standort zur Firma (erst nach dem Hinterlegen sichtbar)
+- **Navigieren** öffnet Google Maps mit der ganzen Route und der Tankstelle als Zwischenstopp
+
+Den aktuellen Standort nimmt die App von deiner Person in Home Assistant (Companion-App), sonst vom Browser. Die Firma hinterlegst du unter **Info → Einstellungen → Firma**; sie gilt nur für deinen Benutzer.
+
+Routen kommen von OSRM (OpenStreetMap). Ist der Dienst nicht erreichbar, rechnet die App mit der Luftlinie und zeigt das an.
+
 ## Sensoren
 
 Jeweils für Diesel (`diesel`) und Super 95 (`super`):
@@ -36,7 +48,7 @@ mit einem Knopf zum Navigieren.
 
 In Spritgrantler den Tab **Info** öffnen und unter **Tankalarm** auf **An** tippen. Das gilt nur für den Benutzer, der gerade angemeldet ist – jeder schaltet ihn für sich ein.
 
-- **Ort:** *Wo ich bin* nimmt den aktuellen Standort deiner Person in Home Assistant, *Zuhause* die Zone Zuhause.
+- **Ort:** *Wo ich bin* nimmt den aktuellen Standort deiner Person in Home Assistant, *Zuhause* die Zone Zuhause, *Arbeitsweg* die Strecke Zuhause – Firma (bis 1,5 km Umweg, nur mit hinterlegter Firma).
 - **Kraftstoff:** Diesel, Super oder beide.
 - **Push an:** Dein Handy wird automatisch erkannt (über die Tracker deiner Person). Steht das falsche da, wähle es aus.
 - **Test-Push senden** schickt sofort eine Nachricht mit dem aktuellen Stand.
