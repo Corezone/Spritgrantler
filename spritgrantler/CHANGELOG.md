@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.19.0 – Preisdaten übertragen
+- **Exportieren und Importieren** im Info-Tab (nur Administratoren), z. B. um Haus und Gartenhaus zusammenzuführen
+- Übertragen werden Tankstellen, Preise und Statistik; vorhandene Daten bleiben erhalten, gleiche Zeiträume werden zusammengelegt
+- Tankbuch, Alarme und Einstellungen bleiben bei ihrer Installation
+
 ## v1.18.0 – Für alle Benutzer
 - **Spritgrantler erscheint jetzt für alle Benutzer in der Seitenleiste**, nicht nur für Administratoren
 - Jeder hat sein eigenes Tankbuch, seinen Standard-Kraftstoff, seine Firma und seinen Tankalarm

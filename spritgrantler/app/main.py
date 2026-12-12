@@ -1591,7 +1591,7 @@ FUEL_LABEL = {"DIE": "Diesel", "SUP": "Super 95"}
 # Sensoren gehen bevorzugt per MQTT-Discovery nach Home Assistant: dann gibt es ein echtes Gerät
 # "Spritgrantler" mit eindeutigen IDs, die Werte bleiben über Neustarts erhalten (retained).
 # Ohne MQTT-Broker wird wie bisher über die REST-API geschrieben.
-APP_VERSION = "1.18.0"
+APP_VERSION = "1.19.0"
 MQTT = {"client": None, "ok": False, "announced": set(), "cleaned": False}
 DISC_PREFIX = "homeassistant"
 BASE_TOPIC = "spritgrantler"
@@ -1869,6 +1869,100 @@ async def is_admin(request: Request) -> bool:
 async def api_me(request: Request):
     uid, name = who(request)
     return {"id": uid, "name": name, "is_admin": await is_admin(request)}
+
+
+# ---------------------------------------------------------------- Preisdaten exportieren / importieren
+# Zum Zusammenführen zweier Installationen (z. B. Haus und Gartenhaus). Nur Tankstellen, Preise und
+# Sammelrunden – Tankbuch, Alarme und Einstellungen hängen an Benutzern der jeweiligen Instanz.
+EXPORT_FORMAT = "spritgrantler-preise-1"
+
+
+@app.get("/api/export")
+async def api_export(request: Request):
+    if not await is_admin(request):
+        raise HTTPException(403, "Nur Administratoren dürfen Preisdaten exportieren")
+    import gzip
+    con = db()
+    try:
+        data = {
+            "format": EXPORT_FORMAT, "version": APP_VERSION, "exported": int(time.time()),
+            "stations": [list(r) for r in con.execute(
+                "SELECT id, name, address, postal, city, lat, lon, opening, updated FROM stations")],
+            "prices": [list(r) for r in con.execute(
+                "SELECT station_id, fuel, price, first_seen, last_seen FROM prices WHERE station_id < 900000")],
+            "rounds": [list(r) for r in con.execute("SELECT ts, fuel, n, min, p25, median FROM rounds")],
+        }
+    finally:
+        con.close()
+    body = gzip.compress(json.dumps(data, separators=(",", ":")).encode())
+    name = f"spritgrantler-preise-{datetime.now(TZ):%Y-%m-%d}.json.gz"
+    return Response(body, media_type="application/gzip", headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
+def merge_import(con, data: dict) -> dict:
+    """Führt Preisdaten zusammen, ohne Vorhandenes zu löschen."""
+    st_new = 0
+    for r in data.get("stations", []):
+        cur = con.execute("INSERT OR IGNORE INTO stations(id, name, address, postal, city, lat, lon, opening, updated) "
+                          "VALUES(?,?,?,?,?,?,?,?,?)", r[:9])
+        st_new += cur.rowcount
+    # Sammelrunden: nur übernehmen, wenn es in 10 Minuten um diesen Zeitpunkt noch keine gibt
+    rd_new = 0
+    for ts, fuel, n, mn, p25, med in data.get("rounds", []):
+        if fuel not in FUELS:
+            continue
+        if con.execute("SELECT 1 FROM rounds WHERE fuel=? AND ts BETWEEN ? AND ?", (fuel, ts - 600, ts + 600)).fetchone():
+            continue
+        con.execute("INSERT OR IGNORE INTO rounds(ts, fuel, n, min, p25, median) VALUES(?,?,?,?,?,?)", (ts, fuel, n, mn, p25, med))
+        rd_new += 1
+    # Preise: gleicher Preis an derselben Tankstelle, der sich überschneidet oder höchstens 2 h Lücke hat,
+    # wird zu einem Zeitraum verbunden; sonst als eigener Zeitraum eingefügt
+    pr_new = pr_merged = 0
+    for sid, fuel, price, fs, ls in data.get("prices", []):
+        if fuel not in FUELS or sid >= 900000:
+            continue
+        hit = con.execute("""SELECT id, first_seen, last_seen FROM prices WHERE station_id=? AND fuel=? AND price=?
+                             AND first_seen <= ? AND last_seen >= ? ORDER BY last_seen DESC LIMIT 1""",
+                          (sid, fuel, price, ls + 7200, fs - 7200)).fetchone()
+        if hit:
+            nfs, nls = min(hit["first_seen"], fs), max(hit["last_seen"], ls)
+            if (nfs, nls) != (hit["first_seen"], hit["last_seen"]):
+                con.execute("UPDATE prices SET first_seen=?, last_seen=? WHERE id=?", (nfs, nls, hit["id"]))
+            pr_merged += 1
+        else:
+            con.execute("INSERT INTO prices(station_id, fuel, price, first_seen, last_seen) VALUES(?,?,?,?,?)", (sid, fuel, price, fs, ls))
+            pr_new += 1
+    return {"stations": st_new, "rounds": rd_new, "prices_new": pr_new, "prices_merged": pr_merged}
+
+
+@app.post("/api/import")
+async def api_import(request: Request):
+    if not await is_admin(request):
+        raise HTTPException(403, "Nur Administratoren dürfen Preisdaten importieren")
+    import gzip
+    raw = await request.body()
+    if len(raw) > 200 * 1024 * 1024:
+        raise HTTPException(413, "Datei zu groß")
+    try:
+        data = json.loads(gzip.decompress(raw) if raw[:2] == b"\x1f\x8b" else raw)
+    except Exception:  # noqa: BLE001
+        raise HTTPException(400, "Keine gültige Spritgrantler-Exportdatei")
+    if not isinstance(data, dict) or data.get("format") != EXPORT_FORMAT:
+        raise HTTPException(400, "Keine gültige Spritgrantler-Exportdatei")
+    res = await asyncio.to_thread(merge_import_tx, data)
+    _live_cache.clear()
+    log.info("Preisdaten importiert: %s", res)
+    return res
+
+
+def merge_import_tx(data: dict) -> dict:
+    con = db()
+    try:
+        res = merge_import(con, data)
+        con.commit()
+        return res
+    finally:
+        con.close()
 
 
 # ---------------------------------------------------------------- Daten löschen

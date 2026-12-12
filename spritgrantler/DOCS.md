@@ -94,6 +94,15 @@ const VON = 7, BIS = 21;                   // Nachtruhe
 
 Spritgrantler schaut auf die günstigste Tankstelle in 5 km um Zuhause. Der Sensor schaltet ein, wenn es in den letzten 14 Tagen höchstens 15 % der Zeit billiger war und der Preis mindestens 1 ct unter dem Schnitt liegt. Er schaltet erst wieder aus, wenn es deutlich teurer wird (über 30 %), damit er nicht flackert.
 
+## Preisdaten von einer anderen Installation übernehmen
+
+Läuft Spritgrantler in zwei Home-Assistant-Instanzen (z. B. Haus und Gartenhaus), lassen sich die gesammelten Preise zusammenführen – ein Backup eignet sich dafür nicht, weil die App in jeder Instanz eine eigene Kennung hat.
+
+1. In der Instanz, deren Daten du übernehmen willst: **Info → Preisdaten übertragen → Exportieren**. Es wird eine Datei `spritgrantler-preise-….json.gz` gespeichert.
+2. In der anderen Instanz: **Info → Preisdaten übertragen → Importieren** und die Datei wählen.
+
+Vorhandene Daten bleiben erhalten, gleiche Zeiträume werden zusammengelegt, ein zweiter Import derselben Datei ändert nichts. Tankbuch, Tankalarm, Firma und Einstellungen werden nicht übertragen. Beides ist nur für Administratoren sichtbar.
+
 ## Optionen
 
 | Option | Bedeutung |

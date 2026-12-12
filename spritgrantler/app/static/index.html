@@ -630,6 +630,15 @@ table.data th:first-child,table.data td:first-child{text-align:left}
         </details>
         <div class="stats-head" style="margin-top:22px"><h2>System</h2></div>
         <div class="card rows" id="infoRows"></div>
+        <div class="card panel" style="margin-top:14px" id="xferCard" hidden>
+          <h3>Preisdaten übertragen</h3>
+          <div class="sub">Zum Zusammenführen zweier Installationen, z. B. Haus und Gartenhaus: hier exportieren, dort importieren. Übertragen werden Tankstellen, Preise und Statistik. Vorhandene Daten bleiben erhalten, gleiche Zeiträume werden zusammengelegt. Tankbuch, Alarme und Einstellungen bleiben, wo sie sind.</div>
+          <div class="na-btns" style="margin-top:12px">
+            <a class="btn secondary" href="api/export" download>Exportieren</a>
+            <label class="btn secondary" style="cursor:pointer">Importieren<input type="file" id="impFile" accept=".gz,.json,application/gzip,application/json" hidden></label>
+          </div>
+          <div class="st-sub" id="impMsg" style="white-space:normal;margin-top:10px"></div>
+        </div>
         <div class="card panel" style="margin-top:14px">
           <h3>Daten löschen</h3>
           <div class="sub">Wähle aus, was weg soll. Das lässt sich nicht rückgängig machen.</div>
@@ -1531,10 +1540,24 @@ async function loadNotifyTargets(){
   }catch(e){}
 }
 
+$("#impFile").addEventListener("change", async e => {
+  const f = e.target.files[0]; if(!f) return;
+  const m = $("#impMsg"); m.textContent = "Importiere " + f.name + " …";
+  try{
+    const r = await fetch("api/import", {method:"POST", headers:{"Content-Type":"application/octet-stream"}, body: f});
+    const j = await r.json().catch(() => ({}));
+    if(!r.ok) throw new Error(j.detail || r.status);
+    m.textContent = `Fertig: ${j.prices_new.toLocaleString("de-AT")} neue Preise, ${j.prices_merged.toLocaleString("de-AT")} zusammengelegt, ${j.rounds.toLocaleString("de-AT")} Sammelrunden und ${j.stations.toLocaleString("de-AT")} Tankstellen dazu.`;
+    loadInfo(); loadStations(); if(S.view === "stats") loadStats();
+  }catch(err){ m.textContent = "Import fehlgeschlagen: " + err.message; }
+  e.target.value = "";
+});
+
 async function loadMe(){
   try{
     const me = await api("me");
     $("#rsPricesRow").hidden = !me.is_admin;
+    $("#xferCard").hidden = !me.is_admin;
     if(!me.is_admin) $("#rsPrices").checked = false;
   }catch(e){}
 }
