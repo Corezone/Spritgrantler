@@ -1,5 +1,5 @@
 name: Spritgrantler
-version: "1.17.0"
+version: "1.18.0"
 slug: spritgrantler
 description: Grantelt über jeden Cent zu viel – Spritpreise in ganz Österreich live, mit Karte, Statistik und bester Tankzeit (E-Control)
 url: https://github.com/Corezone/spritgrantler
@@ -15,6 +15,7 @@ watchdog: http://[HOST]:[PORT:8099]/api/config
 ingress_port: 8099
 panel_icon: mdi:gas-station
 panel_title: Spritgrantler
+panel_admin: false
 ports:
   8099/tcp: null
 ports_description:

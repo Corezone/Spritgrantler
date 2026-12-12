@@ -634,7 +634,7 @@ table.data th:first-child,table.data td:first-child{text-align:left}
           <h3>Daten löschen</h3>
           <div class="sub">Wähle aus, was weg soll. Das lässt sich nicht rückgängig machen.</div>
           <div class="checks">
-            <label><input type="checkbox" id="rsPrices"><span><b>Preise und Statistik</b><small>Alle gesammelten Preise, Tankstellen und Auswertungen. Das Sammeln beginnt danach neu.</small></span></label>
+            <label id="rsPricesRow"><input type="checkbox" id="rsPrices"><span><b>Preise und Statistik</b><small>Alle gesammelten Preise, Tankstellen und Auswertungen. Das Sammeln beginnt danach neu.</small></span></label>
             <label><input type="checkbox" id="rsFill"><span><b>Mein Tankbuch</b><small>Nur deine eigenen Einträge, andere Benutzer behalten ihre.</small></span></label>
             <label><input type="checkbox" id="rsTiles"><span><b>Kartenkacheln</b><small>Zwischenspeicher der Karte. Wird bei Bedarf neu geladen.</small></span></label>
           </div>
@@ -1531,7 +1531,16 @@ async function loadNotifyTargets(){
   }catch(e){}
 }
 
+async function loadMe(){
+  try{
+    const me = await api("me");
+    $("#rsPricesRow").hidden = !me.is_admin;
+    if(!me.is_admin) $("#rsPrices").checked = false;
+  }catch(e){}
+}
+
 async function loadInfo(){
+  loadMe();
   if(!S.naLoaded){ S.naLoaded = true; loadNotifyTargets(); }
   loadAlarm();
   try{

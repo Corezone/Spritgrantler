@@ -4,7 +4,7 @@ Spritpreise für ganz Österreich (E-Control) mit Karte, Statistik, bester Tankz
 
 ## Einrichtung
 
-Nichts zu tun. Nach dem Start erscheint Spritgrantler in der Seitenleiste. Für den Bereich „Zuhause“ nimmt die App die Zone **Zuhause** deiner Home-Assistant-Instanz.
+Nichts zu tun. Nach dem Start erscheint Spritgrantler in der Seitenleiste – für alle Benutzer, nicht nur für Administratoren. Tankbuch, Standard-Kraftstoff, Firma und Tankalarm gelten je Benutzer. Die gesammelten Preise löschen kann nur ein Administrator. Für den Bereich „Zuhause“ nimmt die App die Zone **Zuhause** deiner Home-Assistant-Instanz.
 
 Ist der **Mosquitto broker** installiert, meldet sich Spritgrantler automatisch als Gerät **Spritgrantler** an (Einstellungen → Geräte & Dienste → MQTT). Ohne Broker schreibt die App die Sensoren direkt, dann gehen sie nach einem Neustart von Home Assistant bis zur nächsten Sammelrunde verloren.
 

@@ -1591,7 +1591,7 @@ FUEL_LABEL = {"DIE": "Diesel", "SUP": "Super 95"}
 # Sensoren gehen bevorzugt per MQTT-Discovery nach Home Assistant: dann gibt es ein echtes Gerät
 # "Spritgrantler" mit eindeutigen IDs, die Werte bleiben über Neustarts erhalten (retained).
 # Ohne MQTT-Broker wird wie bisher über die REST-API geschrieben.
-APP_VERSION = "1.17.0"
+APP_VERSION = "1.18.0"
 MQTT = {"client": None, "ok": False, "announced": set(), "cleaned": False}
 DISC_PREFIX = "homeassistant"
 BASE_TOPIC = "spritgrantler"
@@ -1827,6 +1827,50 @@ def api_prefs_put(body: PrefsIn, request: Request):
     return {"default_fuel": body.default_fuel}
 
 
+# ---------------------------------------------------------------- Administrator?
+# Die Ingress-Header sagen nur, wer angemeldet ist. Ob die Person Administrator ist, fragt die App
+# über die WebSocket-API von Home Assistant ab (Benutzerliste) und merkt es sich 10 Minuten.
+_admin_cache: dict = {"ts": 0, "admins": set()}
+
+
+async def ha_admins() -> set[str]:
+    if time.time() - _admin_cache["ts"] < 600:
+        return _admin_cache["admins"]
+    import websockets
+    url = HA_API.replace("https://", "wss://").replace("http://", "ws://").removesuffix("/api") + "/websocket"
+    async with websockets.connect(url, open_timeout=10, close_timeout=2) as ws:
+        json.loads(await ws.recv())  # auth_required
+        await ws.send(json.dumps({"type": "auth", "access_token": SUP_TOKEN}))
+        if json.loads(await ws.recv()).get("type") != "auth_ok":
+            raise RuntimeError("Anmeldung an der WebSocket-API fehlgeschlagen")
+        await ws.send(json.dumps({"id": 1, "type": "config/auth/list"}))
+        msg = json.loads(await ws.recv())
+    if not msg.get("success"):
+        raise RuntimeError(msg.get("error", {}).get("message", "Benutzerliste nicht lesbar"))
+    admins = {u["id"] for u in msg["result"] if u.get("is_admin") or "system-admin" in (u.get("group_ids") or [])}
+    _admin_cache.update(ts=time.time(), admins=admins)
+    return admins
+
+
+async def is_admin(request: Request) -> bool:
+    if not SUP_TOKEN:
+        return True  # ohne Home Assistant (Docker): wer die App erreicht, verwaltet sie
+    uid = request.headers.get("X-Remote-User-Id")
+    if not uid:
+        return False
+    try:
+        return uid in await ha_admins()
+    except Exception as e:  # noqa: BLE001
+        log.warning("Administrator-Prüfung fehlgeschlagen: %s", e)
+        return False
+
+
+@app.get("/api/me")
+async def api_me(request: Request):
+    uid, name = who(request)
+    return {"id": uid, "name": name, "is_admin": await is_admin(request)}
+
+
 # ---------------------------------------------------------------- Daten löschen
 class ResetIn(BaseModel):
     prices: bool = False
@@ -1835,10 +1879,12 @@ class ResetIn(BaseModel):
 
 
 @app.post("/api/reset")
-def api_reset(body: ResetIn, request: Request):
-    """Löscht gezielt Daten: Preise/Statistik (alle), eigenes Tankbuch, Kartenkacheln."""
+async def api_reset(body: ResetIn, request: Request):
+    """Löscht gezielt Daten: Preise/Statistik (alle, nur Administratoren), eigenes Tankbuch, Kartenkacheln."""
     import shutil
     uid, _ = who(request)
+    if body.prices and not await is_admin(request):
+        raise HTTPException(403, "Preise und Statistik dürfen nur Administratoren löschen")
     done = []
     con = db()
     if body.prices:

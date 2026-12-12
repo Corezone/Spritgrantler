@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.18.0 – Für alle Benutzer
+- **Spritgrantler erscheint jetzt für alle Benutzer in der Seitenleiste**, nicht nur für Administratoren
+- Jeder hat sein eigenes Tankbuch, seinen Standard-Kraftstoff, seine Firma und seinen Tankalarm
+- **Preise und Statistik löschen** dürfen nur noch Administratoren – die Option ist für andere ausgeblendet
+
 ## v1.17.0 – Strecke A → B, Heimweg & Firma
 - **Neuer Modus „Strecke“ auf der Karte:** Start und Ziel wählen (Adresse, Mein Standort, Zuhause, Firma) – die App berechnet die Route und zeigt die günstigsten Tankstellen entlang der Strecke
 - Pro Tankstelle: wo auf der Strecke („bei km 12“) und wie weit der Umweg ist; maximaler Umweg einstellbar (0,5–5 km)
